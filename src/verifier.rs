@@ -73,6 +73,9 @@ pub enum VerifierBuildError {
     MissingAudience,
     /// The JWKS URI is not an absolute http(s) URL.
     InvalidJwksUri,
+    /// The JWKS URI is plain http to another machine under an https issuer.
+    /// Keys fetched over http can be swapped in transit.
+    InsecureJwksUri,
     /// A step-up guard names no `acr_values`, `amr` or `max_age`.
     EmptyStepUp,
     /// A scope, role or permission guard names no values, or an empty one.
@@ -94,6 +97,9 @@ impl fmt::Display for VerifierBuildError {
             }
             VerifierBuildError::InvalidJwksUri => {
                 f.write_str("seamless-auth: the JWKS URI must be an absolute http or https URL")
+            }
+            VerifierBuildError::InsecureJwksUri => {
+                f.write_str("seamless-auth: the JWKS URI must be https when the issuer is https")
             }
             VerifierBuildError::EmptyStepUp => {
                 f.write_str("seamless-auth: a step-up guard needs acr_values, amr or max_age")
@@ -157,7 +163,8 @@ impl VerifierBuilder {
     }
 
     /// Fetches keys here instead of discovering the JWKS URI from the issuer's
-    /// `/.well-known/openid-configuration`.
+    /// `/.well-known/openid-configuration`. It must be https when the issuer is,
+    /// unless it names this machine (`localhost` or a loopback address).
     pub fn jwks_uri(mut self, uri: impl Into<String>) -> Self {
         self.jwks_uri = Some(uri.into());
         self
@@ -202,10 +209,13 @@ impl VerifierBuilder {
             .audience
             .filter(|a| !a.trim().is_empty())
             .ok_or(VerifierBuildError::MissingAudience)?;
-        if let Some(uri) = &self.jwks_uri
-            && !is_http_url(uri)
-        {
-            return Err(VerifierBuildError::InvalidJwksUri);
+        if let Some(uri) = &self.jwks_uri {
+            if !is_http_url(uri) {
+                return Err(VerifierBuildError::InvalidJwksUri);
+            }
+            if scheme(&self.issuer) == "https" && scheme(uri) != "https" && !is_loopback_url(uri) {
+                return Err(VerifierBuildError::InsecureJwksUri);
+            }
         }
         let client = build_client(self.configure_http_client, DEFAULT_HTTP_TIMEOUT)
             .map_err(|e| VerifierBuildError::HttpClient(e.to_string()))?;
@@ -239,6 +249,26 @@ fn is_http_url(value: &str) -> bool {
     reqwest::Url::parse(value).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())
     })
+}
+
+/// Whether `value` names this machine, where plain http cannot be read or
+/// changed in transit.
+pub(crate) fn is_loopback_url(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| {
+        let host = url.host_str().unwrap_or("");
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+fn scheme(value: &str) -> String {
+    reqwest::Url::parse(value)
+        .map(|url| url.scheme().to_string())
+        .unwrap_or_default()
 }
 
 /// What the [`confirmation`](VerifierBuilder::confirmation) hook is asked to
@@ -494,9 +524,7 @@ impl VerifierInner {
         }
 
         let key = self.jwks().await?.key(kid).await?;
-        if key.usage.as_ref().is_some_and(|u| *u != "sig")
-            || key.alg.as_ref().is_some_and(|a| *a != "RS256")
-        {
+        if !key.signs_rs256() {
             return Err("key not for RS256 signatures".into());
         }
         let message = &token[..header_b64.len() + 1 + payload_b64.len()];
