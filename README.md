@@ -80,10 +80,12 @@ refresh a browser session silently, and a bearer client calls `POST /auth/refres
 `Adapter::authenticate(&HeaderMap)` does the same check without answering.
 
 The cookie is signed with the cookie secret, and the auth API access token inside it is verified
-again against the API's JWKS, exactly as a bearer token is: RS256, the expected issuer and
+again against the API's JWKS, exactly as a bearer token is: RS256 under a key published for it
+(the key's `use` and `alg`, when present, must be `sig` and `RS256`), the expected issuer and
 audience, in date, of type `access`, and for the cookie's subject. The user's roles and recovery
 state come from that verified token, so a cookie forged with a leaked cookie secret carries no
-claims of its own. When the JWKS cannot be fetched the session is refused.
+claims of its own. The key set is fetched again after 10 minutes. While the API cannot be reached
+the last one keeps verifying for up to an hour, then sessions are refused until a fetch succeeds.
 
 A request the guard admits on the session cookie also gets the auth routes' cross-site check. It
 applies whatever the cookies' `SameSite` setting (a sibling subdomain is same-site, so `Lax` and
@@ -475,7 +477,8 @@ verified token answers as if no token was sent.
 
 The verifier finds the provider's JWKS from `<issuer>/.well-known/openid-configuration` on the
 first request (the document's `issuer` must equal yours, and its `jwks_uri` must be https under an
-https issuer), or uses `jwks_uri(...)` when you set one. If discovery or the key fetch fails, the
+https issuer), or uses `jwks_uri(...)` when you set one, which must also be https under an https
+issuer unless it names `localhost` or a loopback address. If discovery or the key fetch fails, the
 request answers 401 and discovery is tried again at most every 5 seconds. Discovery and key fetches
 follow no redirects and time out after 5 seconds; `configure_http_client` adjusts their client the
 same way it does the adapter's.

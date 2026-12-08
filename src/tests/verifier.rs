@@ -338,6 +338,34 @@ fn construction_errors() {
             .map(|_| ()),
         Err(VerifierBuildError::InvalidJwksUri)
     );
+    assert_eq!(
+        Verifier::builder("https://login.example.test")
+            .audience("a")
+            .jwks_uri("http://127.0.0.1.example.test/jwks")
+            .build()
+            .map(|_| ()),
+        Err(VerifierBuildError::InsecureJwksUri)
+    );
+    for (issuer, uri) in [
+        (
+            "https://login.example.test",
+            "https://keys.example.test/jwks",
+        ),
+        ("http://localhost:5312", "http://localhost:5312/jwks"),
+        ("http://localhost:5312", "https://keys.example.test/jwks"),
+        ("https://login.example.test", "http://127.0.0.1:5312/jwks"),
+        ("https://login.example.test", "http://[::1]:5312/jwks"),
+        ("https://login.example.test", "http://localhost:5312/jwks"),
+    ] {
+        assert!(
+            Verifier::builder(issuer)
+                .audience("a")
+                .jwks_uri(uri)
+                .build()
+                .is_ok(),
+            "{issuer} with {uri}"
+        );
+    }
 
     let verifier = Verifier::builder("https://login.example.test")
         .audience("a")
