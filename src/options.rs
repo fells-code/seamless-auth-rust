@@ -71,6 +71,10 @@ pub(crate) type ClientIpFn =
 pub enum BuildError {
     /// The auth server URL is empty or not an http(s) URL.
     InvalidAuthServerUrl,
+    /// The auth server URL is plain http to another machine. The service token
+    /// and every session token travel on it. Allowed with
+    /// [`Builder::insecure_cookies`] or [`Builder::allow_insecure_auth_server`].
+    InsecureAuthServerUrl,
     /// The cookie secret is shorter than 32 bytes.
     WeakCookieSecret,
     /// The service secret is shorter than 32 bytes.
@@ -95,6 +99,9 @@ impl fmt::Display for BuildError {
             BuildError::InvalidAuthServerUrl => {
                 f.write_str("seamless-auth: the auth server URL must be an http or https URL")
             }
+            BuildError::InsecureAuthServerUrl => f.write_str(
+                "seamless-auth: the auth server URL must be https unless it is a loopback address; set allow_insecure_auth_server for a private network",
+            ),
             BuildError::WeakCookieSecret => write!(
                 f,
                 "seamless-auth: the cookie secret must be at least {MIN_SECRET_LENGTH} bytes"
@@ -134,6 +141,7 @@ pub struct Builder {
     jwks_kid: Option<String>,
     cookie_domain: Option<String>,
     insecure_cookies: bool,
+    allow_insecure_auth_server: bool,
     same_site: Option<SameSite>,
     allowed_origins: Option<Vec<String>>,
     access_cookie_name: String,
@@ -168,6 +176,7 @@ impl Builder {
             jwks_kid: None,
             cookie_domain: None,
             insecure_cookies: false,
+            allow_insecure_auth_server: false,
             same_site: None,
             allowed_origins: None,
             access_cookie_name: "seamless-access".into(),
@@ -230,6 +239,15 @@ impl Builder {
     /// also lets the cookie and service secrets hold a known example value.
     pub fn insecure_cookies(mut self, insecure: bool) -> Self {
         self.insecure_cookies = insecure;
+        self
+    }
+
+    /// Accepts an `http://` auth server URL that is not a loopback address, for
+    /// an auth API reached over a private network you trust (a container
+    /// network, say). The service token and session tokens cross it unencrypted.
+    /// [`Builder::insecure_cookies`] also allows it, for local development.
+    pub fn allow_insecure_auth_server(mut self, allow: bool) -> Self {
+        self.allow_insecure_auth_server = allow;
         self
     }
 
@@ -358,6 +376,13 @@ impl Builder {
             || auth_server_url.len() <= "https://".len()
         {
             return Err(BuildError::InvalidAuthServerUrl);
+        }
+        if auth_server_url.starts_with("http://")
+            && !crate::verifier::is_loopback_url(&auth_server_url)
+            && !self.insecure_cookies
+            && !self.allow_insecure_auth_server
+        {
+            return Err(BuildError::InsecureAuthServerUrl);
         }
         if self.cookie_secret.len() < MIN_SECRET_LENGTH {
             return Err(BuildError::WeakCookieSecret);
