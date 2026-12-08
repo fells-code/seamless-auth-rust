@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1](https://github.com/fells-code/seamless-auth-rust/compare/v0.8.0...v0.8.1) - 2026-12-08
+
+### Fixed
+
+- *(manifest)* sync the bundled adapter manifest with the API ([#56](https://github.com/fells-code/seamless-auth-rust/pull/56))
+
 ## [0.8.0](https://github.com/fells-code/seamless-auth-rust/compare/v0.7.0...v0.8.0) - 2026-12-08
 
 ### Fixed
