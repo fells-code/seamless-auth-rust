@@ -1221,6 +1221,46 @@ fn build_refuses_placeholder_secrets_outside_insecure_mode() {
 }
 
 #[test]
+fn build_refuses_a_plain_http_auth_server_outside_loopback() {
+    let build = |url: &str, insecure: bool, allow: bool| {
+        Adapter::builder(url)
+            .cookie_secret(TEST_SECRET)
+            .service_secret(TEST_SERVICE)
+            .jwks_kid("k")
+            .insecure_cookies(insecure)
+            .allow_insecure_auth_server(allow)
+            .build()
+            .map(|_| ())
+    };
+    for url in [
+        "http://auth.example.test",
+        "http://10.0.0.5:5312",
+        "http://localhost.example.test",
+        "http://127.0.0.1.example.test",
+        "http://localhost@auth.example.test",
+    ] {
+        assert_eq!(
+            build(url, false, false),
+            Err(crate::BuildError::InsecureAuthServerUrl),
+            "{url}"
+        );
+        assert!(
+            build(url, true, false).is_ok(),
+            "{url} with insecure_cookies"
+        );
+        assert!(build(url, false, true).is_ok(), "{url} allowed");
+    }
+    for url in [
+        "https://auth.example.test",
+        "http://localhost:5312",
+        "http://127.0.0.1:5312",
+        "http://[::1]:5312",
+    ] {
+        assert!(build(url, false, false).is_ok(), "{url}");
+    }
+}
+
+#[test]
 fn json_content_types() {
     for (content_type, want) in [
         (None, true),

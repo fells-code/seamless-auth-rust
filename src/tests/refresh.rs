@@ -391,6 +391,7 @@ impl reqwest::dns::Resolve for BrokenResolver {
 
 fn broken_adapter(panics: bool) -> crate::Adapter {
     crate::Adapter::builder("http://auth.invalid")
+        .allow_insecure_auth_server(true)
         .cookie_secret(TEST_SECRET)
         .service_secret(TEST_SERVICE)
         .disable_manifest_fetch(true)

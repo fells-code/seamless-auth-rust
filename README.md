@@ -279,7 +279,8 @@ API cannot be reached.
 | `service_secret` | required | The service token, read from `SEAMLESS_SERVICE_TOKEN` in the examples; the same value as the API's `API_SERVICE_TOKEN` (32 bytes or more, and not an example value) |
 | `jwks_kid` | `dev-main` | `kid` header on service tokens |
 | `cookie_domain` | none | Cookie `Domain` |
-| `insecure_cookies` | `false` | Drops `Secure`, for local development over HTTP, and allows example secrets |
+| `insecure_cookies` | `false` | Drops `Secure`, for local development over HTTP, and allows example secrets and an `http://` auth server URL |
+| `allow_insecure_auth_server` | `false` | Accepts an `http://` auth server URL that is not a loopback address, for an API on a private network you trust. Without it (or `insecure_cookies`) such a URL is refused, since the service token travels on it. A loopback URL is exempt, but an `HTTP_PROXY` or `ALL_PROXY` in the environment (or a proxy set in `configure_http_client`) still carries its requests off the machine unless `NO_PROXY` names the host |
 | `same_site` | `Lax` | Cookie `SameSite`; a frontend on another site needs `None` |
 | `allowed_origins` | none (only the request's own `Host`) | The only cross-origin (including same-site) callers allowed to change state; an empty list allows none |
 | `session_cookie_names` | `seamless-access`, `seamless-refresh` | Session cookie names |
