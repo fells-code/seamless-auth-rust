@@ -156,6 +156,12 @@ impl Refresher {
         }
     }
 
+    /// Drops a kept outcome, so no later caller is handed a session that has
+    /// since ended.
+    pub fn forget(&self, key: &str) {
+        self.lock().completed.remove(key);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Flights> {
         self.flights.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -420,16 +426,37 @@ impl Inner {
             self.config.refresh_cookie_name.clone(),
         ];
 
-        let credential = match self
+        let authorization = match self
             .credential_for(headers, forwarded, "access", bearer)
             .await
         {
-            Ok(credential) => credential,
-            Err(rejected) => return rejected.with_clear(clears),
+            Ok(credential) => credential.authorization,
+            Err(rejected) => {
+                // Credential resolution never refreshes past an access cookie that
+                // fails verification, so the API would never hear of this logout.
+                // Its /logout takes an access token only, so the refresh cookie is
+                // spent for one.
+                let refreshed = if !bearer && self.unreadable_access_cookie(headers) {
+                    self.silent_refresh(headers, forwarded).await.ok()
+                } else {
+                    None
+                };
+                match refreshed {
+                    Some((session, _)) => Some(format!("Bearer {}", str_claim(&session, "token"))),
+                    None => return rejected.with_clear(clears),
+                }
+            }
         };
 
+        // Resolving the credential may have rotated the refresh cookie. That
+        // session is ending, so another tab presenting the same cookie must not be
+        // handed it from the cookie window.
+        if !bearer && let Some(raw) = raw_cookie(headers, &self.config.refresh_cookie_name) {
+            self.refreshes.forget(&format!("cookie:{raw}"));
+        }
+
         let mut call = UpstreamCall::new(Method::DELETE, path);
-        call.authorization = credential.authorization;
+        call.authorization = authorization;
         call.service = self.tokens.proxy_authorization();
 
         match self.call(forwarded, call).await {

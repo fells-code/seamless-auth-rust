@@ -573,6 +573,7 @@ async fn downloads_stream_unparsed() {
     assert_eq!(r.status, 200);
     assert_eq!(r.text, "{\"a\":1}\n{\"b\":2}\n");
     assert!(r.headers.get("content-disposition").is_some());
+    assert_eq!(r.headers["x-content-type-options"], "nosniff");
     assert_eq!(
         api.calls_to("GET", "/admin/auth-events/export")[0]
             .query
@@ -1284,6 +1285,35 @@ fn json_content_types() {
 }
 
 #[tokio::test]
+async fn the_content_type_gate_runs_before_routing() {
+    let api = FakeApi::start().await;
+    let adapter = api.adapter(|b| b);
+
+    for (method, target) in [("POST", "/no-such-route"), ("DELETE", "/users/credentials")] {
+        let r = call(method, target).to(&adapter).await;
+        assert_eq!(r.status, 415, "{method} {target}: {}", r.text);
+        assert_eq!(r.body["error"], "unsupported_media_type");
+    }
+    let r = call("POST", "/no-such-route")
+        .header("x-seamless-auth-transport", "cookie")
+        .to(&adapter)
+        .await;
+    assert_eq!(r.status, 404);
+    let r = call("GET", "/no-such-route").to(&adapter).await;
+    assert_eq!(r.status, 404);
+
+    // The client SDKs send these with no body and neither header.
+    for (method, target) in [
+        ("POST", "/refresh"),
+        ("DELETE", "/logout"),
+        ("DELETE", "/logout/all"),
+    ] {
+        let r = call(method, target).to(&adapter).await;
+        assert_ne!(r.status, 415, "{method} {target}");
+    }
+}
+
+#[tokio::test]
 async fn a_body_that_is_not_json_is_refused_before_anything_is_spent() {
     let api = FakeApi::start().await;
     let adapter = api.adapter(|b| b.insecure_cookies(true));
@@ -1358,6 +1388,49 @@ async fn logout_clears_even_when_the_session_is_unreadable() {
             assert!(r.cleared(name), "{target}: {name} not cleared");
         }
     }
+}
+
+#[tokio::test]
+async fn logout_with_an_unreadable_access_cookie_still_ends_the_session() {
+    let api = FakeApi::start().await;
+    api.on("POST", "/refresh", respond(200, api.session("u1")));
+    api.on(
+        "DELETE",
+        "/logout",
+        respond(200, json!({ "message": "ok" })),
+    );
+    let adapter = api.adapter(|b| b);
+    let refresh = signed_cookie(
+        "seamless-refresh",
+        json!({ "sub": "u1", "refreshToken": "r1" }),
+    );
+
+    let r = call("DELETE", "/logout")
+        .cookie(&format!("{}x; {refresh}", access()))
+        .to(&adapter)
+        .await;
+    assert_eq!(r.status, 204);
+    let calls = api.calls_to("DELETE", "/logout");
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].header("authorization").starts_with("Bearer "));
+    for name in ["seamless-access", "seamless-ephemeral", "seamless-refresh"] {
+        assert!(r.cleared(name), "{name} not cleared");
+    }
+    for header in r.headers.get_all("set-cookie") {
+        let header = header.to_str().unwrap();
+        assert!(header.contains("=;"), "logout issued a cookie: {header}");
+    }
+
+    // Another tab still holding the old refresh cookie must not be handed the
+    // session logout just spent.
+    api.on(
+        "POST",
+        "/refresh",
+        respond(401, json!({ "error": "invalid_refresh_token" })),
+    );
+    let r = call("POST", "/refresh").cookie(&refresh).to(&adapter).await;
+    assert_eq!(r.status, 401);
+    assert_eq!(api.calls_to("POST", "/refresh").len(), 2);
 }
 
 #[tokio::test]
