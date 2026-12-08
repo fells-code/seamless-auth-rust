@@ -2,12 +2,14 @@ use std::collections::HashSet;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, RETRY_AFTER, SET_COOKIE,
+    X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, request::Parts};
 use axum::response::Response;
@@ -22,6 +24,7 @@ use crate::manifest::ManifestSource;
 use crate::options::{Builder, Config};
 use crate::origin::check_origin;
 use crate::refresh::Refresher;
+use crate::routes::is_explicit_json;
 use crate::service_token::ServiceTokens;
 
 pub(crate) const TRANSPORT_HEADER: &str = "x-seamless-auth-transport";
@@ -174,6 +177,8 @@ impl UpstreamCall {
     }
 }
 
+static NO_PEER_WARNED: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response {
     let mut res = Response::new(Body::from(body.to_string()));
     *res.status_mut() = status;
@@ -208,7 +213,25 @@ impl Inner {
             .join("/")
             .to_ascii_lowercase();
 
-        let reply = if parts.method == Method::POST && special == "refresh" {
+        let refresh = parts.method == Method::POST && special == "refresh";
+        let logout =
+            parts.method == Method::DELETE && (special == "logout" || special == "logout/all");
+
+        // Before routing, so an unknown route is refused the same way a known one
+        // is. A cross-site form cannot set either header without a preflight.
+        // Refresh and logout are exempt: the client SDKs send them with neither.
+        let unsafe_method = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        if unsafe_method
+            && !refresh
+            && !logout
+            && !is_explicit_json(parts.headers.get(CONTENT_TYPE))
+            && !parts.headers.contains_key(TRANSPORT_HEADER)
+        {
+            let reply = Reply::error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
+            return self.write(reply, bearer);
+        }
+
+        let reply = if refresh {
             self.refresh_route(&parts.headers, &forwarded, bearer).await
         } else if parts.method == Method::DELETE && special == "logout" {
             self.logout_route(&parts.headers, &forwarded, bearer, "/logout")
@@ -239,6 +262,11 @@ impl Inner {
             Some(resolve) => resolve(&parts.headers, peer),
             None => peer,
         };
+        if ip.is_none() && peer.is_none() && !NO_PEER_WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "[seamless-auth] No client address to forward: serve with into_make_service_with_connect_info::<SocketAddr>(), or set resolve_client_ip. The auth API then has no client address for rate limits or audit records."
+            );
+        }
         Forwarded {
             ip: ip.map(canonical),
             user_agent: client_user_agent(&parts.headers),
@@ -295,6 +323,10 @@ impl Inner {
             res
         };
 
+        // A body passed through from the API keeps its Content-Type, which a
+        // browser must not second-guess.
+        res.headers_mut()
+            .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
         if let Some(value) = reply.retry_after {
             res.headers_mut().insert(RETRY_AFTER, value);
         }

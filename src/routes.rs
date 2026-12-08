@@ -9,8 +9,8 @@ use axum::http::{
 use serde_json::{Map, Value, json};
 
 use crate::adapter::{
-    BodyError, Forwarded, Inner, Reply, TRANSPORT_HEADER, UpstreamCall, bearer_token, failure,
-    is_json_content_type, read_json, read_request_body,
+    BodyError, Forwarded, Inner, Reply, UpstreamCall, bearer_token, failure, is_json_content_type,
+    read_json, read_request_body,
 };
 use crate::cookies::{
     CookieWrite, cookie_kind, ephemeral_cookie, raw_cookie, read_cookie, session_cookies,
@@ -124,6 +124,13 @@ impl Inner {
         Err(Box::new(Reply::error(StatusCode::UNAUTHORIZED, &message)))
     }
 
+    /// An access cookie is present but fails verification.
+    pub(crate) fn unreadable_access_cookie(&self, headers: &HeaderMap) -> bool {
+        let name = &self.config.access_cookie_name;
+        raw_cookie(headers, name).is_some()
+            && read_cookie(&self.config, headers, name, cookie_kind("access")).is_none()
+    }
+
     fn optional_pre_auth(&self, headers: &HeaderMap, bearer: bool) -> Credential {
         let token = if bearer {
             bearer_token(headers).map(|token| token.to_string())
@@ -192,14 +199,9 @@ impl Inner {
         // The body goes upstream as JSON, so it has to be JSON. A cross-site form
         // can send a text/plain body shaped like JSON with no CORS preflight; read
         // as JSON, that would be a sign-in the victim never made. A body-less
-        // state change needs the JSON type or the transport header all the same:
-        // either forces a preflight, which a form on a sibling subdomain cannot
-        // pass, and a form can send no body at all.
-        let json = is_explicit_json(parts.headers.get(CONTENT_TYPE));
-        let unsafe_method = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
-        if (body.is_some() && !json)
-            || (unsafe_method && !json && !parts.headers.contains_key(TRANSPORT_HEADER))
-        {
+        // state change was already held to the JSON type or the transport header
+        // before routing.
+        if body.is_some() && !is_explicit_json(parts.headers.get(CONTENT_TYPE)) {
             return Reply::error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
         }
 
@@ -476,7 +478,7 @@ impl Inner {
 
 /// A request content type that names JSON. Unlike a response, a request with a
 /// body and no content type is not taken for JSON.
-fn is_explicit_json(content_type: Option<&HeaderValue>) -> bool {
+pub(crate) fn is_explicit_json(content_type: Option<&HeaderValue>) -> bool {
     content_type.is_some() && is_json_content_type(content_type)
 }
 

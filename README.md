@@ -67,7 +67,8 @@ The auth server reads the service token from `API_SERVICE_TOKEN` and your app re
 `SEAMLESS_SERVICE_TOKEN`; both hold the same value.
 
 Serve with `into_make_service_with_connect_info::<SocketAddr>()`. Without it the adapter has no
-peer address and forwards no client address to the auth API.
+peer address and forwards no client address to the auth API (unless `resolve_client_ip` finds one
+in a header), and it logs a warning once.
 
 ### The guard
 
@@ -210,9 +211,10 @@ The auth routes forward a request body to the auth API as JSON, so a body must b
 `application/json` (or a `+json` type). Anything else answers 415 `unsupported_media_type`: a
 cross-site form can post a `text/plain` body shaped like JSON with no CORS preflight, and read as
 JSON it would be a sign-in the user never made. A state-changing request with no body (`POST`,
-`PUT`, `PATCH` or `DELETE`) to a manifest route must still send `Content-Type: application/json` or the
+`PUT`, `PATCH` or `DELETE`) to any auth route must still send `Content-Type: application/json` or the
 `x-seamless-auth-transport` header, or it answers 415 too: either one forces a CORS preflight,
-which an HTML form on another site, sibling subdomains included, cannot send. The header may
+which an HTML form on another site, sibling subdomains included, cannot send. This is checked
+before routing, so an unknown route answers 415 rather than 404 when the headers are missing. The header may
 carry any value; only `bearer` selects bearer transport. `POST /refresh`, `DELETE /logout` and
 `DELETE /logout/all` are exempt from this rule, since the client SDKs send them with no body and no
 header, but they still get the cross-site check. Routes behind `require_auth` get the cross-site
@@ -261,10 +263,13 @@ logged out.
 ### Errors and logout
 
 An error from the auth API goes back with its status, its JSON body and its `Retry-After` header,
-so a client that hit a rate limit knows when to try again.
+so a client that hit a rate limit knows when to try again. Every response carries
+`X-Content-Type-Options: nosniff`, so a download passed through from the API keeps the content
+type the API gave it.
 
 `DELETE /auth/logout` (and `/auth/logout/all`) clears the access, refresh, registration and
-pre-auth cookies whatever the outcome. It answers 204 when the auth API ends the session, the
+pre-auth cookies whatever the outcome. When the access cookie is present but fails verification,
+the refresh cookie is spent for an access token so the auth API still ends the session. It answers 204 when the auth API ends the session, the
 API's status when it refuses, 401 when the request carries no readable session, and 502 when the
 API cannot be reached.
 
