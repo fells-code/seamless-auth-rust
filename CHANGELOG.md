@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/fells-code/seamless-auth-rust/compare/v0.7.0...v0.8.0) - 2026-12-08
+
+### Fixed
+
+- end the session on logout past an unreadable access cookie, add nosniff, gate content type before routing ([#53](https://github.com/fells-code/seamless-auth-rust/pull/53))
+- [**breaking**] refuse a plain http auth server URL outside loopback ([#54](https://github.com/fells-code/seamless-auth-rust/pull/54))
+- *(jwks)* refuse http JWKS URIs under https issuers, cap stale key sets and check JWK use and alg ([#52](https://github.com/fells-code/seamless-auth-rust/pull/52))
+- [**breaking**] refuse redirects and set a timeout on every outbound request ([#50](https://github.com/fells-code/seamless-auth-rust/pull/50))
+
 ## [0.7.0](https://github.com/fells-code/seamless-auth-rust/compare/v0.6.0...v0.7.0) - 2026-11-21
 
 ### Fixed
